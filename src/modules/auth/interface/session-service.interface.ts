@@ -1,4 +1,5 @@
 import { SessionData } from "./auth.interface";
+import type { OtpPurpose } from "@/constants/constant.values.ts/otp.constants";
 
 export interface ISessionService {
 
@@ -12,9 +13,9 @@ export interface ISessionService {
   
   deleteSession(refreshToken: string): Promise<void>;
   
-  markOtpAsVerified(purpose: string, email: string): Promise<void>;
+  markOtpAsVerified(purpose: OtpPurpose, email: string): Promise<void>;
   
-  isOtpVerified(purpose: string, email: string): Promise<boolean>;
+  isOtpVerified(purpose: OtpPurpose, email: string): Promise<boolean>;
   
-  clearOtpVerification(purpose: string, email: string): Promise<void>;
+  clearOtpVerification(purpose: OtpPurpose, email: string): Promise<void>;
 }

@@ -3,6 +3,7 @@ import { SessionData } from "../../modules/auth/interface/auth.interface";
 import { ISessionService } from "../../modules/auth/interface/session-service.interface";
 import { Jwt } from "../../utils/jwt.utils";
 import { OtpModel } from "../../modules/otp/model/otp.model";
+import type { OtpPurpose } from "@/constants/constant.values.ts/otp.constants";
 
 @injectable()
 export class SessionService implements ISessionService {
@@ -48,7 +49,7 @@ export class SessionService implements ISessionService {
     return Promise.resolve();
   }
 
-  async markOtpAsVerified(purpose: string, email: string): Promise<void> {
+  async markOtpAsVerified(purpose: OtpPurpose, email: string): Promise<void> {
     const normalizedEmail = email.toLowerCase().trim();
     await OtpModel.updateOne(
       { email: normalizedEmail, purpose },
@@ -56,13 +57,13 @@ export class SessionService implements ISessionService {
     );
   }
 
-  async isOtpVerified(purpose: string, email: string): Promise<boolean> {
+  async isOtpVerified(purpose: OtpPurpose, email: string): Promise<boolean> {
     const normalizedEmail = email.toLowerCase().trim();
     const otpRecord = await OtpModel.findOne({ email: normalizedEmail, purpose });
     return Boolean(otpRecord?.isVerified);
   }
 
-  async clearOtpVerification(purpose: string, email: string): Promise<void> {
+  async clearOtpVerification(purpose: OtpPurpose, email: string): Promise<void> {
     const normalizedEmail = email.toLowerCase().trim();
     await OtpModel.deleteMany({ email: normalizedEmail, purpose });
   }
