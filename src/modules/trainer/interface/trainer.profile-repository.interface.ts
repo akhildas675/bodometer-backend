@@ -13,6 +13,9 @@ export interface ITrainerProfileRepository extends IBaseRepository<
   ITrainerProfileDocument
 > {
   findByUserId(userId: string): Promise<TrainerProfile | null>;
+  findUserIdsByProfileIds(
+    ids: string[],
+  ): Promise<{ profileId: string; userId: string }[]>;
   createProfile(data: Partial<TrainerProfile>): Promise<void>;
   updateToReapply(userId: string, data: ReapplyTrainerData): Promise<void>;
   fetchTrainerStatus(userId: string): Promise<TrainerStatusResponse | null>;

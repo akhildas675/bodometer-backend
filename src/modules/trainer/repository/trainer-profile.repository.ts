@@ -1,3 +1,4 @@
+
 import mongoose, { PipelineStage } from "mongoose";
 import {
   VERIFICATION_STATUS,
@@ -44,6 +45,23 @@ export default class TrainerProfileRepository
       applyCount: doc.applyCount,
       specializations: doc.specializations?.map((id: mongoose.Types.ObjectId) => id.toString()) ?? [],
     };
+  }
+
+  async findUserIdsByProfileIds(
+    ids: string[],
+  ): Promise<{ profileId: string; userId: string }[]> {
+    if (ids.length === 0) return [];
+
+    const profiles = await TrainerProfileModel.find({
+      _id: { $in: ids },
+    })
+      .select("_id userId")
+      .exec();
+
+    return profiles.map((profile) => ({
+      profileId: profile._id.toString(),
+      userId: profile.userId.toString(),
+    }));
   }
 
   async findByUserId(userId: string): Promise<TrainerProfile | null> {

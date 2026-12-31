@@ -7,6 +7,7 @@ import {
 export interface IUserRepository {
   // Base
   findById(id: string): Promise<UserInterface | null>;
+  findByIds(ids: string[]): Promise<UserInterface[]>;
   create(data: Partial<UserInterface>): Promise<UserInterface>;
 
   // Auth

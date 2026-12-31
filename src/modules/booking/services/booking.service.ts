@@ -550,22 +550,52 @@ export class BookingService implements IBookingService {
 
     // Batch load all unique trainer IDs
     const trainerIds = [...new Set(bookings.map(b => b.trainerId))];
-    const trainers = await this._userRepository.findMany({ _id: { $in: trainerIds } });
-    const trainerMap = new Map(trainers.map(t => [t.id, { name: t.name, email: t.email }]));
+
+    const trainers = await this._userRepository.findByIds(trainerIds);
+
+    const trainerMap = new Map(
+      trainers.map(t => [
+        t.id,
+        {
+          name: t.name,
+          email: t.email,
+        },
+      ]),
+    );
 
     // For trainers not found in users, check profiles
-    const missingTrainerIds = trainerIds.filter(id => !trainerMap.has(id));
+    const missingTrainerIds = trainerIds.filter(
+      id => !trainerMap.has(id),
+    );
+
     if (missingTrainerIds.length > 0) {
-      const profiles = await this._trainerProfileRepository.findMany({ _id: { $in: missingTrainerIds } });
-      const profileUserIds = profiles
-        .filter(p => p.userId)
-        .map(p => p.userId.toString());
-      
+      const profiles =
+        await this._trainerProfileRepository.findUserIdsByProfileIds(
+          missingTrainerIds,
+        );
+
+      const profileUserIds = [
+        ...new Set(profiles.map(p => p.userId)),
+      ];
+
       if (profileUserIds.length > 0) {
-        const profileUsers = await this._userRepository.findMany({ _id: { $in: profileUserIds } });
-        profileUsers.forEach(u => {
-          trainerMap.set(u.id, { name: u.name, email: u.email });
-        });
+        const profileUsers =
+          await this._userRepository.findByIds(profileUserIds);
+
+        const profileUserMap = new Map(
+          profileUsers.map(u => [u.id, u]),
+        );
+
+        for (const profile of profiles) {
+          const user = profileUserMap.get(profile.userId);
+
+          if (user) {
+            trainerMap.set(profile.profileId, {
+              name: user.name,
+              email: user.email,
+            });
+          }
+        }
       }
     }
 
@@ -618,7 +648,7 @@ export class BookingService implements IBookingService {
 
     // Batch load all unique user IDs
     const userIds = [...new Set(bookings.map(b => b.userId))];
-    const users = await this._userRepository.findMany({ _id: { $in: userIds } });
+    const users = await this._userRepository.findByIds(userIds);
     const userMap = new Map(users.map(u => [u.id, { name: u.name, email: u.email }]));
 
     // Process bookings with batch-loaded data

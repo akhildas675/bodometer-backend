@@ -35,6 +35,16 @@ export default class UserRepository
     };
   }
 
+  async findByIds(ids: string[]): Promise<UserInterface[]> {
+    if (ids.length === 0) return [];
+
+    const docs = await UserModel.find({
+      _id: { $in: ids },
+    }).exec();
+
+    return docs.map((doc) => this.toInterface(doc));
+  }
+
   // Auth
   async findByEmail(email: string): Promise<UserInterface | null> {
     return this.findOne({ email });
