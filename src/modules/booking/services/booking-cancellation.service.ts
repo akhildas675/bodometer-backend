@@ -214,6 +214,16 @@ export class BookingCancellationService implements IBookingCancellationService {
       await session.commitTransaction();
       await session.endSession();
 
+      await this._bookingRepository
+        .releaseSlotHold({
+          trainerId: booking.trainerId,
+          serviceId: booking.serviceId,
+          startTime: new Date(booking.startTime),
+          bookingId: booking.id,
+          holdToken: booking.holdToken,
+        })
+        .catch((err) => console.error("Failed to release slot hold on cancel:", err));
+
       return {
         booking: updatedBooking || booking,
         cancellation,
@@ -356,6 +366,16 @@ export class BookingCancellationService implements IBookingCancellationService {
 
       await session.commitTransaction();
       await session.endSession();
+
+      await this._bookingRepository
+        .releaseSlotHold({
+          trainerId: booking.trainerId,
+          serviceId: booking.serviceId,
+          startTime: new Date(booking.startTime),
+          bookingId: booking.id,
+          holdToken: booking.holdToken,
+        })
+        .catch((err) => console.error("Failed to release slot hold on cancel:", err));
 
       return {
         booking: updatedBooking || booking,

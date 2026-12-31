@@ -1,7 +1,8 @@
 import { injectable } from "inversify";
-import { ClientSession } from "mongoose";
+import { ClientSession, Types } from "mongoose";
 import { BaseRepository } from "@/modules/base/repository/base.repository";
 import { IBooking, BookingModel } from "../model/booking.model";
+import { BookingSlotSessionModel } from "../model/booking-slot-session.model";
 import {
   CreateBookingData,
   IBookingRepository,
@@ -46,6 +47,8 @@ export class BookingRepository
       bufferEndTime: doc.bufferEndTime,
       status: doc.status as BookingStatus,
       paymentId: doc.paymentId,
+      holdToken: doc.holdToken,
+      holdExpiresAt: doc.holdExpiresAt,
       price: doc.price,
       attendance: {
         status: doc.attendance?.status || "PENDING",
@@ -89,6 +92,8 @@ export class BookingRepository
       bufferEndTime: data.bufferEndTime,
       status: data.status || "PENDING_PAYMENT",
       paymentId: data.paymentId || "",
+      holdToken: data.holdToken,
+      holdExpiresAt: data.holdExpiresAt,
       price: data.price,
       attendance: data.attendance || { status: "PENDING" },
       cancellation: data.cancellation,
@@ -241,6 +246,183 @@ export class BookingRepository
       { new: true, runValidators: true, session },
     ).exec();
 
+    return doc ? this.toInterface(doc) : null;
+  }
+
+  async acquireSlotHold(input: {
+    trainerId: string;
+    serviceId: string;
+    startTime: Date;
+    endTime: Date;
+    userId: string;
+    holdToken: string;
+    holdExpiresAt: Date;
+  }): Promise<boolean> {
+    const { trainerId, serviceId, startTime, endTime, userId, holdToken, holdExpiresAt } = input;
+    const now = new Date();
+
+    const filter = {
+      trainerId: new Types.ObjectId(trainerId),
+      serviceId: new Types.ObjectId(serviceId),
+      startTime,
+      $or: [
+        { status: "AVAILABLE" },
+        {
+          status: "HELD",
+          $or: [
+            { holdExpiresAt: { $lte: now } },
+            { holdExpiresAt: { $exists: false } },
+          ],
+        },
+      ],
+    };
+
+    const update = {
+      $set: {
+        status: "HELD",
+        heldBy: new Types.ObjectId(userId),
+        holdToken,
+        holdExpiresAt,
+        endTime,
+      },
+      $unset: { bookingId: "" },
+    };
+
+    const updated = await BookingSlotSessionModel.findOneAndUpdate(
+      filter,
+      update,
+      { new: true },
+    ).exec();
+
+    if (updated) return true;
+
+    try {
+      await BookingSlotSessionModel.create({
+        trainerId,
+        serviceId,
+        startTime,
+        endTime,
+        status: "HELD",
+        heldBy: userId,
+        holdToken,
+        holdExpiresAt,
+      });
+      return true;
+    } catch (error) {
+      if ((error as { code?: number }).code === 11000) {
+        const retry = await BookingSlotSessionModel.findOneAndUpdate(
+          filter,
+          update,
+          { new: true },
+        ).exec();
+        return Boolean(retry);
+      }
+      throw error;
+    }
+  }
+
+  async attachBookingToSlot(
+    trainerId: string,
+    serviceId: string,
+    startTime: Date,
+    bookingId: string,
+  ): Promise<void> {
+    await BookingSlotSessionModel.updateOne(
+      {
+        trainerId: new Types.ObjectId(trainerId),
+        serviceId: new Types.ObjectId(serviceId),
+        startTime,
+      },
+      { $set: { bookingId: new Types.ObjectId(bookingId) } },
+    ).exec();
+  }
+
+  async confirmSlotHold(input: {
+    trainerId: string;
+    serviceId: string;
+    startTime: Date;
+    holdToken: string;
+    bookingId: string;
+  }): Promise<boolean> {
+    const { trainerId, serviceId, startTime, holdToken, bookingId } = input;
+
+    const updated = await BookingSlotSessionModel.findOneAndUpdate(
+      {
+        trainerId: new Types.ObjectId(trainerId),
+        serviceId: new Types.ObjectId(serviceId),
+        startTime,
+        status: "HELD",
+        holdToken,
+      },
+      {
+        $set: {
+          status: "BOOKED",
+          bookingId: new Types.ObjectId(bookingId),
+        },
+      },
+      { new: true },
+    ).exec();
+
+    return Boolean(updated);
+  }
+
+  async releaseSlotHold(input: {
+    trainerId: string;
+    serviceId: string;
+    startTime: Date;
+    holdToken?: string;
+    bookingId?: string;
+  }): Promise<void> {
+    const { trainerId, serviceId, startTime, holdToken, bookingId } = input;
+
+    const identifierFilter: Record<string, unknown>[] = [];
+    if (holdToken) identifierFilter.push({ holdToken });
+    if (bookingId) identifierFilter.push({ bookingId: new Types.ObjectId(bookingId) });
+    if (identifierFilter.length === 0) return;
+
+    await BookingSlotSessionModel.updateOne(
+      {
+        trainerId: new Types.ObjectId(trainerId),
+        serviceId: new Types.ObjectId(serviceId),
+        startTime,
+        status: { $in: ["HELD", "BOOKED"] },
+        $or: identifierFilter,
+      },
+      {
+        $set: { status: "AVAILABLE" },
+        $unset: {
+          heldBy: "",
+          holdToken: "",
+          holdExpiresAt: "",
+          bookingId: "",
+        },
+      },
+    ).exec();
+  }
+
+  async findStalePendingPayments(cutoff: Date): Promise<Booking[]> {
+    const docs = await BookingModel.find({
+      status: "PENDING_PAYMENT",
+      createdAt: { $lt: cutoff },
+    }).exec();
+    return docs.map((doc) => this.toInterface(doc));
+  }
+
+  async expirePendingBooking(id: string): Promise<Booking | null> {
+    const doc = await BookingModel.findOneAndUpdate(
+      { _id: id, status: "PENDING_PAYMENT" },
+      { $set: { status: "EXPIRED" } },
+      { new: true },
+    ).exec();
+    return doc ? this.toInterface(doc) : null;
+  }
+
+  async confirmPendingPayment(id: string, paymentId: string): Promise<Booking | null> {
+    const doc = await BookingModel.findOneAndUpdate(
+      { _id: id, status: "PENDING_PAYMENT" },
+      { $set: { status: "CONFIRMED", paymentId } },
+      { new: true },
+    ).exec();
     return doc ? this.toInterface(doc) : null;
   }
 }

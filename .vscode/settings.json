@@ -14,5 +14,7 @@
         "strings": false
     },
     "editor.suggestOnTriggerCharacters": true,
-    "editor.inlineSuggest.edits.showCollapsed": true
+    "editor.inlineSuggest.edits.showCollapsed": true,
+
+    
 }

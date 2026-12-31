@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { BOOKING_TYPES } from "../booking.types";
 import { USER_TYPES } from "@/modules/user/user.types";
 import { TRAINER_TYPES } from "@/modules/trainer/trainer.types";
+import { randomUUID } from "crypto";
 
 import { IBookingRepository } from "../interface/repository.interface/booking-repository.interface";
 import { IBookingAuditLogRepository } from "../interface/repository.interface/booking-audit-log-repository.interface";
@@ -29,6 +30,7 @@ import {
   MS_PER_HOUR,
   RESCHEDULE_EXPIRY_HOURS,
   RESCHEDULE_STATUS,
+  SLOT_HOLD_MS,
 } from "@/constants/constant.values.ts/booking.constant";
 
 @injectable()
@@ -145,14 +147,32 @@ export class BookingRescheduleService implements IBookingRescheduleService {
       const proposedStartMs = new Date(request.proposedStartTime).getTime();
       const proposedEndMs = new Date(request.proposedEndTime).getTime();
 
+      const pendingHoldMs = SLOT_HOLD_MS;
+
       const existingBookings = await this._bookingRepository.findByTrainerAndDate(
         booking.trainerId,
         request.proposedStartTime,
       );
 
+      // One-to-one rule: any active overlapping booking blocks the proposed slot.
       const hasConflict = existingBookings.some((b) => {
-        if (b.id === booking.id) return false; 
-        if (b.status === BOOKING_STATUS.CANCELLED || b.status === "NO_SHOW") return false;
+        if (b.id === booking.id) return false;
+        if (
+          b.status === BOOKING_STATUS.CANCELLED ||
+          b.status === BOOKING_STATUS.NO_SHOW ||
+          b.status === BOOKING_STATUS.EXPIRED ||
+          b.status === BOOKING_STATUS.PAYMENT_FAILED
+        ) {
+          return false;
+        }
+        if (b.status === BOOKING_STATUS.PENDING_PAYMENT) {
+          const holdExpiry = b.holdExpiresAt
+            ? new Date(b.holdExpiresAt).getTime()
+            : b.createdAt
+              ? new Date(b.createdAt).getTime() + pendingHoldMs
+              : 0;
+          if (holdExpiry > 0 && Date.now() > holdExpiry) return false;
+        }
 
         const bStart = new Date(b.startTime).getTime();
         const bBufferEnd = new Date(b.bufferEndTime).getTime();
@@ -165,6 +185,29 @@ export class BookingRescheduleService implements IBookingRescheduleService {
           MESSAGES.RESCHEDULE.RESCHEDULE_CONFLICT,
         );
       }
+
+      // Atomically acquire a hold at the proposed time before moving the booking
+      const rescheduleHoldToken = randomUUID();
+      const rescheduleHoldExpiresAt = new Date(Date.now() + SLOT_HOLD_MS);
+
+      const holdAcquired = await this._bookingRepository.acquireSlotHold({
+        trainerId: booking.trainerId,
+        serviceId: booking.serviceId,
+        startTime: request.proposedStartTime,
+        endTime: request.proposedEndTime,
+        userId: booking.userId,
+        holdToken: rescheduleHoldToken,
+        holdExpiresAt: rescheduleHoldExpiresAt,
+      });
+
+      if (!holdAcquired) {
+        throw new AppError(
+          STATUS.CONFLICT,
+          MESSAGES.RESCHEDULE.RESCHEDULE_CONFLICT,
+        );
+      }
+
+      const oldStartTime = new Date(booking.startTime);
 
       const session = await mongoose.startSession();
       session.startTransaction();
@@ -201,10 +244,38 @@ export class BookingRescheduleService implements IBookingRescheduleService {
         await session.commitTransaction();
         await session.endSession();
 
+        // Confirm the new slot hold, then release the old slot
+        await this._bookingRepository
+          .confirmSlotHold({
+            trainerId: booking.trainerId,
+            serviceId: booking.serviceId,
+            startTime: request.proposedStartTime,
+            holdToken: rescheduleHoldToken,
+            bookingId: booking.id,
+          })
+          .catch((err) => console.error("Failed to confirm rescheduled slot hold:", err));
+
+        await this._bookingRepository
+          .releaseSlotHold({
+            trainerId: booking.trainerId,
+            serviceId: booking.serviceId,
+            startTime: oldStartTime,
+            bookingId: booking.id,
+          })
+          .catch((err) => console.error("Failed to release old slot hold on reschedule:", err));
+
         return { request: updatedRequest || request, booking: updatedBooking || booking };
       } catch (err) {
         await session.abortTransaction();
         await session.endSession();
+        await this._bookingRepository
+          .releaseSlotHold({
+            trainerId: booking.trainerId,
+            serviceId: booking.serviceId,
+            startTime: request.proposedStartTime,
+            holdToken: rescheduleHoldToken,
+          })
+          .catch(() => undefined);
         throw err;
       }
     } else {

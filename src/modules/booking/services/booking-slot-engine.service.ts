@@ -23,7 +23,7 @@ import {
 } from "../interface/service.interface/booking-slot-engine-service.interface";
 import { AppError } from "@/utils/appError";
 import { STATUS } from "@/constants/constant.values.ts/statuscode";
-import { BOOKING_STATUS } from "@/constants/constant.values.ts/booking.constant";
+import { BOOKING_STATUS, SLOT_HOLD_MS } from "@/constants/constant.values.ts/booking.constant";
 import { validateTrainerEligibility } from "../validation/trainer-scheduling-setup.validation";
 
 function toYYYYMMDD(dateInput: Date | string): string {
@@ -263,23 +263,37 @@ export class BookingSlotEngineService implements IBookingSlotEngineService {
     const pendingReschedules =
       await this._rescheduleRepository.findPendingByTrainerId(actualUserId);
 
+    const isSlotBlockingBooking = (b: (typeof existingBookings)[number]): boolean => {
+      if (
+        b.status === BOOKING_STATUS.CANCELLED ||
+        b.status === BOOKING_STATUS.NO_SHOW ||
+        b.status === BOOKING_STATUS.EXPIRED ||
+        b.status === BOOKING_STATUS.PAYMENT_FAILED
+      ) {
+        return false;
+      }
+
+      if (b.status === BOOKING_STATUS.PENDING_PAYMENT) {
+        const holdExpiryMs = b.holdExpiresAt
+          ? new Date(b.holdExpiresAt).getTime()
+          : b.createdAt
+            ? new Date(b.createdAt).getTime() + SLOT_HOLD_MS
+            : 0;
+        if (holdExpiryMs > 0 && Date.now() > holdExpiryMs) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
     const availableSlots = candidateSlots.filter((slot) => {
       const slotStart = new Date(slot.startTime).getTime();
       const slotBufferEnd = new Date(slot.bufferEndTime).getTime();
 
-      // Conflict with active non-cancelled bookings
+      // One-to-one rule: any active overlapping booking blocks the slot
       const hasBookingConflict = existingBookings.some((b) => {
-        if (b.status === BOOKING_STATUS.CANCELLED || b.status === BOOKING_STATUS.NO_SHOW) {
-          return false;
-        }
-
-        if (b.status === BOOKING_STATUS.PENDING_PAYMENT) {
-          const createdAt = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-          const pendingHoldMs = 15 * 60 * 1000;
-          if (Date.now() - createdAt > pendingHoldMs) {
-            return false;
-          }
-        }
+        if (!isSlotBlockingBooking(b)) return false;
 
         const bStart = new Date(b.startTime).getTime();
         const bBufferEnd = new Date(b.bufferEndTime).getTime();
@@ -303,7 +317,7 @@ export class BookingSlotEngineService implements IBookingSlotEngineService {
 
     // Enforce Daily Max Capacity Limit
     const activeBookingCount = existingBookings.filter(
-      (b) => b.status !== "CANCELLED",
+      (b) => isSlotBlockingBooking(b),
     ).length;
 
     const remainingCapacity = maxBookingsPerDay - activeBookingCount;
