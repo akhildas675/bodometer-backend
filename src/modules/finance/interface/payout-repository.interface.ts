@@ -27,4 +27,8 @@ export interface IPayoutRequestRepository {
   ): Promise<PayoutRequest | null>;
   getPayoutTotalsByTrainerId(trainerId: string): Promise<PayoutTotals>;
   getAdminPayoutSummary(): Promise<AdminPayoutSummary>;
+  completePayoutAtomically(
+    id: string,
+    input: UpdatePayoutStatusInput,
+  ): Promise<PayoutRequest | null>;
 }

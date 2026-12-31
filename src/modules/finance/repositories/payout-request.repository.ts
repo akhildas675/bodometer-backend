@@ -1,5 +1,12 @@
 import { injectable } from "inversify";
-import { PipelineStage } from "mongoose";
+import mongoose, { PipelineStage } from "mongoose";
+import { WalletModel } from "@/modules/wallet/model/wallet.model";
+import { WalletTransactionModel } from "@/modules/wallet/model/wallet-transaction.model";
+import {
+  WALLET_OWNER_TYPE,
+  WALLET_TRANSACTION_TYPE,
+  WALLET_TRANSACTION_SOURCE,
+} from "@/modules/wallet/constants/wallet.constants";
 import { BaseRepository } from "@/modules/base/repository/base.repository";
 import {
   PayoutRequestModel,
@@ -23,7 +30,6 @@ const ACTIVE_PAYOUT_STATUSES = [
   PAYOUT_STATUS.PENDING,
   PAYOUT_STATUS.APPROVED,
   PAYOUT_STATUS.PROCESSING,
-  PAYOUT_STATUS.FAILED,
 ];
 
 @injectable()
@@ -43,6 +49,20 @@ export class PayoutRequestRepository
       reservedAmount: doc.reservedAmount,
       currency: doc.currency,
       status: doc.status,
+      payoutMethod: doc.payoutMethod ?? undefined,
+      bankTransferReference: doc.bankTransferReference ?? undefined,
+      transferredAt: doc.transferredAt ?? undefined,
+      processedBy: doc.processedBy ?? undefined,
+      adminNote: doc.adminNote ?? undefined,
+      bankDetails: doc.bankDetails
+        ? {
+            accountHolderName: doc.bankDetails.accountHolderName ?? undefined,
+            accountNumber: doc.bankDetails.accountNumber ?? undefined,
+            ifscCode: doc.bankDetails.ifscCode ?? undefined,
+            bankName: doc.bankDetails.bankName ?? undefined,
+            upiId: doc.bankDetails.upiId ?? undefined,
+          }
+        : undefined,
       providerPayoutId: doc.providerPayoutId ?? undefined,
       rejectionReason: doc.rejectionReason ?? undefined,
       failureReason: doc.failureReason ?? undefined,
@@ -50,6 +70,8 @@ export class PayoutRequestRepository
       approvedAt: doc.approvedAt ?? undefined,
       processedAt: doc.processedAt ?? undefined,
       completedAt: doc.completedAt ?? undefined,
+      rejectedAt: doc.rejectedAt ?? undefined,
+      failedAt: doc.failedAt ?? undefined,
       createdAt: doc.createdAt,
       updatedAt: doc.updatedAt,
     };
@@ -160,6 +182,29 @@ export class PayoutRequestRepository
   ): Promise<PayoutRequest | null> {
     const updateFields: Record<string, unknown> = { status: input.status };
 
+    if (
+      input.status === PAYOUT_STATUS.PAID ||
+      input.status === PAYOUT_STATUS.REJECTED ||
+      input.status === PAYOUT_STATUS.FAILED
+    ) {
+      updateFields.reservedAmount = 0;
+    }
+
+    if (input.payoutMethod !== undefined) {
+      updateFields.payoutMethod = input.payoutMethod;
+    }
+    if (input.bankTransferReference !== undefined) {
+      updateFields.bankTransferReference = input.bankTransferReference;
+    }
+    if (input.transferredAt !== undefined) {
+      updateFields.transferredAt = input.transferredAt;
+    }
+    if (input.processedBy !== undefined) {
+      updateFields.processedBy = input.processedBy;
+    }
+    if (input.adminNote !== undefined) {
+      updateFields.adminNote = input.adminNote;
+    }
     if (input.providerPayoutId !== undefined) {
       updateFields.providerPayoutId = input.providerPayoutId;
     }
@@ -178,6 +223,12 @@ export class PayoutRequestRepository
     if (input.completedAt !== undefined) {
       updateFields.completedAt = input.completedAt;
     }
+    if (input.rejectedAt !== undefined) {
+      updateFields.rejectedAt = input.rejectedAt;
+    }
+    if (input.failedAt !== undefined) {
+      updateFields.failedAt = input.failedAt;
+    }
 
     const doc = await PayoutRequestModel.findByIdAndUpdate(
       id,
@@ -186,6 +237,115 @@ export class PayoutRequestRepository
     ).exec();
 
     return doc ? this.toInterface(doc) : null;
+  }
+
+  async completePayoutAtomically(
+    id: string,
+    input: UpdatePayoutStatusInput,
+  ): Promise<PayoutRequest | null> {
+    const reference = input.bankTransferReference?.trim();
+
+    if (!reference) {
+      throw new Error("Bank transfer reference is required.");
+    }
+
+    const session = await mongoose.startSession();
+
+    try {
+      return await session.withTransaction(async () => {
+        const payout = await PayoutRequestModel.findOneAndUpdate(
+          {
+            _id: id,
+            status: PAYOUT_STATUS.PROCESSING,
+          },
+          {
+            $set: {
+              ...input,
+              status: PAYOUT_STATUS.PAID,
+              reservedAmount: 0,
+              bankTransferReference: reference,
+              completedAt: new Date(),
+            },
+          },
+          {
+            new: true,
+            session,
+          },
+        ).exec();
+
+        if (!payout) {
+          return null;
+        }
+
+        if (
+          !Number.isFinite(payout.amount) ||
+          payout.amount <= 0
+        ) {
+          throw new Error("Invalid payout amount.");
+        }
+
+        const walletReference = `TRAINER_PAYOUT:${id}`;
+
+        const existingTransaction =
+          await WalletTransactionModel.findOne({
+            reference: walletReference,
+          })
+            .session(session)
+            .exec();
+
+        if (existingTransaction) {
+          throw new Error(
+            "Payout wallet transaction already exists. Reconciliation required.",
+          );
+        }
+
+        const wallet = await WalletModel.findOneAndUpdate(
+          {
+            ownerId: payout.trainerId,
+            ownerType: WALLET_OWNER_TYPE.TRAINER,
+            currency: payout.currency,
+            balance: { $gte: payout.amount },
+          },
+          {
+            $inc: {
+              balance: -payout.amount,
+            },
+          },
+          {
+            new: true,
+            session,
+          },
+        ).exec();
+
+        if (!wallet) {
+          throw new Error(
+            "Trainer wallet not found or insufficient balance.",
+          );
+        }
+
+        await WalletTransactionModel.create(
+          [
+            {
+              walletId: wallet._id.toString(),
+              ownerId: payout.trainerId,
+              ownerType: WALLET_OWNER_TYPE.TRAINER,
+              type: WALLET_TRANSACTION_TYPE.DEBIT,
+              source: WALLET_TRANSACTION_SOURCE.TRAINER_PAYOUT,
+              amount: payout.amount,
+              currency: payout.currency,
+              payoutRequestId: id,
+              reference: walletReference,
+              description: `Trainer payout: ${reference}`,
+            },
+          ],
+          { session },
+        );
+
+        return this.toInterface(payout);
+      });
+    } finally {
+      await session.endSession();
+    }
   }
 
   async getPayoutTotalsByTrainerId(trainerId: string): Promise<PayoutTotals> {

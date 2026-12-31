@@ -6,145 +6,155 @@ import { PayoutController } from "../controller/payout.controller";
 import { ROLE_GUARD } from "@/constants/constant.values.ts/role.guard";
 import { validate } from "@/middleware/validate";
 import {
-  chartQuerySchema,
-  transactionFilterSchema,
-} from "../validation/finance.validation";
-import {
-  completePayoutSchema,
-  failPayoutSchema,
-  payoutFilterSchema,
+  chartQueryValidationSchema,
+  completePayoutValidationSchema,
+  failPayoutValidationSchema,
+  payoutFilterValidationSchema,
   payoutIdParamSchema,
-  processPayoutSchema,
-  rejectPayoutSchema,
-  requestPayoutSchema,
-} from "../validation/payout.validation";
+  processPayoutValidationSchema,
+  rejectPayoutValidationSchema,
+  requestPayoutValidationSchema,
+  transactionFilterValidationSchema,
+} from "../validation/finance.validation";
 
 const financeController = container.get<FinanceController>(
   FINANCE_TYPES.FinanceController,
 );
-
 const payoutController = container.get<PayoutController>(
   FINANCE_TYPES.PayoutController,
 );
 
 const financeRoute = Router();
 
-// TRAINER 
-
+// ==========================================
+// Trainer Finance & Payout Endpoints
+// ==========================================
 financeRoute.get(
   "/trainer/summary",
   ROLE_GUARD.TRAINER_GUARD,
   financeController.getTrainerSummary,
 );
-
 financeRoute.get(
   "/trainer/transactions",
   ROLE_GUARD.TRAINER_GUARD,
-  validate(transactionFilterSchema),
+  validate(transactionFilterValidationSchema),
   financeController.getTrainerTransactions,
 );
-
 financeRoute.get(
   "/trainer/chart",
   ROLE_GUARD.TRAINER_GUARD,
-  validate(chartQuerySchema),
+  validate(chartQueryValidationSchema),
   financeController.getTrainerChart,
 );
-
 financeRoute.get(
   "/trainer/balance",
   ROLE_GUARD.TRAINER_GUARD,
   payoutController.getTrainerAvailableBalance,
 );
-
 financeRoute.post(
   "/trainer/payouts",
   ROLE_GUARD.TRAINER_GUARD,
-  validate(requestPayoutSchema),
+  validate(requestPayoutValidationSchema),
   payoutController.requestPayout,
 );
-
 financeRoute.get(
   "/trainer/payouts",
   ROLE_GUARD.TRAINER_GUARD,
-  validate(payoutFilterSchema),
+  validate(payoutFilterValidationSchema),
   payoutController.getTrainerPayouts,
 );
-
 financeRoute.get(
   "/trainer/payouts/active",
   ROLE_GUARD.TRAINER_GUARD,
   payoutController.getTrainerActivePayout,
 );
+financeRoute.get(
+  "/trainer/payouts/:id",
+  ROLE_GUARD.TRAINER_GUARD,
+  validate(payoutIdParamSchema),
+  payoutController.getPayoutDetails,
+);
 
-//  ADMIN 
-
+// ==========================================
+// Admin Platform Finance & Payout Management
+// ==========================================
 financeRoute.get(
   "/admin/summary",
   ROLE_GUARD.ADMIN_GUARD,
   financeController.getPlatformSummary,
 );
-
 financeRoute.get(
   "/admin/transactions",
   ROLE_GUARD.ADMIN_GUARD,
-  validate(transactionFilterSchema),
+  validate(transactionFilterValidationSchema),
   financeController.getAllTransactions,
 );
-
 financeRoute.get(
   "/admin/chart",
   ROLE_GUARD.ADMIN_GUARD,
-  validate(chartQuerySchema),
+  validate(chartQueryValidationSchema),
   financeController.getAdminChart,
 );
-
 financeRoute.get(
   "/admin/payouts",
   ROLE_GUARD.ADMIN_GUARD,
-  validate(payoutFilterSchema),
+  validate(payoutFilterValidationSchema),
   payoutController.getAllPayouts,
 );
-
 financeRoute.get(
   "/admin/payouts/summary",
   ROLE_GUARD.ADMIN_GUARD,
   payoutController.getAdminSummary,
 );
-
+financeRoute.get(
+  "/admin/payouts/:id",
+  ROLE_GUARD.ADMIN_GUARD,
+  validate(payoutIdParamSchema),
+  payoutController.getPayoutDetails,
+);
 financeRoute.patch(
   "/admin/payouts/:id/approve",
   ROLE_GUARD.ADMIN_GUARD,
   validate(payoutIdParamSchema),
   payoutController.approvePayout,
 );
-
 financeRoute.patch(
   "/admin/payouts/:id/reject",
   ROLE_GUARD.ADMIN_GUARD,
-  validate(rejectPayoutSchema.merge(payoutIdParamSchema)),
+  validate(rejectPayoutValidationSchema),
   payoutController.rejectPayout,
 );
-
 financeRoute.patch(
   "/admin/payouts/:id/process",
   ROLE_GUARD.ADMIN_GUARD,
-  validate(processPayoutSchema.merge(payoutIdParamSchema)),
+  validate(processPayoutValidationSchema),
   payoutController.processPayout,
 );
-
 financeRoute.patch(
   "/admin/payouts/:id/complete",
   ROLE_GUARD.ADMIN_GUARD,
-  validate(completePayoutSchema.merge(payoutIdParamSchema)),
+  validate(completePayoutValidationSchema),
   payoutController.completePayout,
 );
-
+financeRoute.patch(
+  "/admin/payouts/:id/paid",
+  ROLE_GUARD.ADMIN_GUARD,
+  validate(completePayoutValidationSchema),
+  payoutController.completePayout,
+);
 financeRoute.patch(
   "/admin/payouts/:id/fail",
   ROLE_GUARD.ADMIN_GUARD,
-  validate(failPayoutSchema.merge(payoutIdParamSchema)),
+  validate(failPayoutValidationSchema),
   payoutController.failPayout,
 );
+
+// One-click: approve + pay via Stripe immediately
+// financeRoute.patch(
+//   "/admin/payouts/:id/stripe-pay",
+//   ROLE_GUARD.ADMIN_GUARD,
+//   validate(payoutIdParamSchema),
+//   payoutController.approveAndPayViaStripe,
+// );
 
 export default financeRoute;

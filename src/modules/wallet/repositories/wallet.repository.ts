@@ -18,6 +18,7 @@ import {
 import {
   WalletOwnerType,
 } from "../constants/wallet.constants";
+import { ClientSession } from "mongoose";
 
 @injectable()
 export class WalletRepository
@@ -116,27 +117,31 @@ export class WalletRepository
     );
   }
 
-  async decrementBalance(
-    ownerId: string,
-    ownerType: WalletOwnerType,
-    amount: number,
-  ): Promise<Wallet | null> {
-    const wallet = await this.findWallet(
+async decrementBalance(
+  ownerId: string,
+  ownerType: WalletOwnerType,
+  amount: number,
+  session?: ClientSession,
+): Promise<Wallet | null> {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Invalid debit amount.");
+  }
+
+  const wallet = await WalletModel.findOneAndUpdate(
+    {
       ownerId,
       ownerType,
-    );
+      balance: { $gte: amount },
+    },
+    {
+      $inc: { balance: -amount },
+    },
+    {
+      new: true,
+      session,
+    },
+  ).exec();
 
-    if (!wallet) {
-      return null;
-    }
-
-    return this.updateById(
-      wallet.id,
-      {
-        $inc: {
-          balance: -amount,
-        },
-      },
-    );
-  }
+  return wallet ? this.toInterface(wallet) : null;
+} 
 }
